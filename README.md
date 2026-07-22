@@ -1,14 +1,14 @@
 # VDScrollSwitch
 
-Alt+Scroll virtual desktop switcher for Windows.
+Win+Alt+Scroll virtual desktop switcher for Windows.
 
-Hold **Alt** and scroll the mouse wheel anywhere on screen to switch
+Hold **Win+Alt** and scroll the mouse wheel anywhere on screen to switch
 virtual desktops — no need for `Ctrl+Win+Left/Right`. Runs quietly in
 the system tray.
 
 ## Features
 
-- Alt+Scroll up/down → previous/next virtual desktop, from anywhere.
+- Win+Alt+Scroll up/down → previous/next virtual desktop, from anywhere.
 - Suppresses the wheel event so it doesn't leak to the focused app.
 - 150ms debounce — one wheel notch = one switch, even on high-polling mice.
 - Tray menu: Enable/Disable toggle, Start with Windows, Exit.
@@ -59,7 +59,7 @@ Output either way: `bin/Release/net8.0-windows/win-x64/publish/VDScrollSwitch.ex
 ```
 Program.cs                → entry point, message loop
 TrayAppContext.cs         → NotifyIcon, context menu, debounce, wiring
-MouseHook.cs               → WH_MOUSE_LL P/Invoke wrapper, Alt+wheel detection
+MouseHook.cs               → WH_MOUSE_LL P/Invoke wrapper, Win+Alt+wheel detection
 VirtualDesktopSwitcher.cs  → SendInput simulation of Ctrl+Win+Arrow
 ```
 

@@ -288,10 +288,16 @@ internal sealed class VirtualDesktopSwitcher : IDisposable
     // ── P/Invoke: SendInput fallback ────────────────────────────────
 
     private const int VK_LWIN = 0x5B;
+    private const int VK_RWIN = 0x5C;
     private const int VK_CONTROL = 0x11;
     private const int VK_MENU = 0x12;
     private const int VK_LEFT = 0x25;
     private const int VK_RIGHT = 0x27;
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    private static bool IsDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
     private const uint INPUT_KEYBOARD = 1;
     private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
@@ -335,19 +341,42 @@ internal sealed class VirtualDesktopSwitcher : IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
+    /// <summary>
+    /// Drives Ctrl+Win+Arrow, working around whatever the user is physically
+    /// holding. Only the modifiers we synthesise get released again — releasing
+    /// a key the user is still holding would desync the OS keyboard state and
+    /// make the next Win+Alt+wheel fall through to the focused app.
+    /// </summary>
     private static void SendInputSwitch(int arrowKey)
     {
-        var inputs = new[]
-        {
-            KeyUp(VK_MENU),
-            KeyDown(VK_CONTROL),
-            KeyDown(VK_LWIN, extended: true),
-            KeyDown(arrowKey, extended: true),
-            KeyUp(arrowKey, extended: true),
-            KeyUp(VK_LWIN, extended: true),
-            KeyUp(VK_CONTROL),
-        };
+        bool altHeld = IsDown(VK_MENU);
+        bool ctrlHeld = IsDown(VK_CONTROL);
+        int winKey = IsDown(VK_RWIN) ? VK_RWIN : VK_LWIN;
+        bool winHeld = IsDown(winKey);
 
+        var seq = new List<INPUT>(8);
+
+        // Alt held alongside Win+Arrow suppresses the desktop-switch shortcut.
+        if (altHeld)
+            seq.Add(KeyUp(VK_MENU));
+        if (!ctrlHeld)
+            seq.Add(KeyDown(VK_CONTROL));
+        if (!winHeld)
+            seq.Add(KeyDown(winKey, extended: true));
+
+        seq.Add(KeyDown(arrowKey, extended: true));
+        seq.Add(KeyUp(arrowKey, extended: true));
+
+        if (!winHeld)
+            seq.Add(KeyUp(winKey, extended: true));
+        if (!ctrlHeld)
+            seq.Add(KeyUp(VK_CONTROL));
+        // Restore Alt: the user is still holding it, so their eventual physical
+        // release keeps the state consistent.
+        if (altHeld)
+            seq.Add(KeyDown(VK_MENU));
+
+        var inputs = seq.ToArray();
         SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
     }
 
