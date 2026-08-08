@@ -99,42 +99,87 @@ internal sealed class VirtualDesktopSwitcher : IDisposable
     {
         // Always use SendInput for switching — preserves Windows slide animation.
         SendInputSwitch(VK_RIGHT);
-
-        if (!_comAvailable || !AutoManageEnabled)
-            return;
-
-        // After the switch, ensure there's a buffer desktop to the right.
-        // Small delay so the switch completes and VirtualDesktop.Current updates.
-        Thread.Sleep(200);
-        try
-        {
-            lock (_sync)
-                EnsureBufferDesktop();
-        }
-        catch (Exception ex)
-        {
-            Log($"Next() auto-manage error: {ex.Message}");
-        }
+        AfterSwitch(movedRight: true);
     }
 
     public void Previous()
     {
         // Always use SendInput for switching — preserves Windows slide animation.
         SendInputSwitch(VK_LEFT);
+        AfterSwitch(movedRight: false);
+    }
 
-        if (!_comAvailable || !AutoManageEnabled)
+    /// <summary>
+    /// Post-switch housekeeping: maintain the buffer desktop (when enabled) and
+    /// give keyboard focus to the top window of the desktop we landed on.
+    /// </summary>
+    private void AfterSwitch(bool movedRight)
+    {
+        if (!_comAvailable)
             return;
 
-        // After the switch, trim empty auto-created desktops from the right edge.
+        // Small delay so the switch completes and VirtualDesktop.Current updates.
         Thread.Sleep(200);
         try
         {
-            lock (_sync)
-                TrimRightEdge();
+            if (AutoManageEnabled)
+            {
+                lock (_sync)
+                {
+                    if (movedRight)
+                        EnsureBufferDesktop();
+                    else
+                        TrimRightEdge();
+                }
+            }
+
+            FocusTopWindow();
         }
         catch (Exception ex)
         {
-            Log($"Previous() auto-manage error: {ex.Message}");
+            Log($"AfterSwitch error: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Activates the topmost window on the current desktop, matching what the
+    /// native Ctrl+Win+Arrow shortcut does. Our synthesised switch can leave
+    /// focus behind because the modifiers the user physically holds keep the
+    /// shell from moving it.
+    /// </summary>
+    private static void FocusTopWindow()
+    {
+        try
+        {
+            var hwnd = FindTopWindow(VirtualDesktop.Current.Id);
+            if (hwnd == IntPtr.Zero || hwnd == GetForegroundWindow())
+                return;
+
+            if (IsIconic(hwnd))
+                ShowWindow(hwnd, SW_RESTORE);
+
+            // SetForegroundWindow is refused unless the calling thread shares an
+            // input queue with the current foreground thread — attach, steal,
+            // detach. Harmless if the attach fails; the call just may no-op.
+            uint myThread = GetCurrentThreadId();
+            uint fgThread = GetWindowThreadProcessId(GetForegroundWindow(), out _);
+
+            bool attached = fgThread != 0 && fgThread != myThread
+                            && AttachThreadInput(myThread, fgThread, true);
+            try
+            {
+                SetForegroundWindow(hwnd);
+                BringWindowToTop(hwnd);
+            }
+            finally
+            {
+                if (attached)
+                    AttachThreadInput(myThread, fgThread, false);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"FocusTopWindow error: {ex.Message}");
         }
     }
 
@@ -211,9 +256,17 @@ internal sealed class VirtualDesktopSwitcher : IDisposable
     /// <summary>
     /// Checks whether any visible application window exists on the given desktop.
     /// </summary>
-    private static bool DesktopHasWindows(Guid desktopId)
+    private static bool DesktopHasWindows(Guid desktopId) =>
+        FindTopWindow(desktopId) != IntPtr.Zero;
+
+    /// <summary>
+    /// Returns the topmost visible application window on the given desktop, or
+    /// <see cref="IntPtr.Zero"/> if the desktop is empty. EnumWindows walks in
+    /// z-order, so the first match is the one the user would expect to focus.
+    /// </summary>
+    private static IntPtr FindTopWindow(Guid desktopId)
     {
-        bool hasWindows = false;
+        IntPtr found = IntPtr.Zero;
 
         EnumWindows((hwnd, _) =>
         {
@@ -235,7 +288,7 @@ internal sealed class VirtualDesktopSwitcher : IDisposable
                 var desktop = VirtualDesktop.FromHwnd(hwnd);
                 if (desktop is not null && desktop.Id == desktopId)
                 {
-                    hasWindows = true;
+                    found = hwnd;
                     return false;
                 }
             }
@@ -247,7 +300,7 @@ internal sealed class VirtualDesktopSwitcher : IDisposable
             return true;
         }, IntPtr.Zero);
 
-        return hasWindows;
+        return found;
     }
 
     private static void Log(string msg)
@@ -284,6 +337,39 @@ internal sealed class VirtualDesktopSwitcher : IDisposable
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
+    // ── P/Invoke: window activation ─────────────────────────────────
+
+    private const int SW_RESTORE = 9;
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool fAttach);
 
     // ── P/Invoke: SendInput fallback ────────────────────────────────
 
