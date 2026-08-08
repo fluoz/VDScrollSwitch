@@ -4,7 +4,7 @@ namespace VDScrollSwitch;
 
 /// <summary>
 /// Low-level global mouse hook. Fires <see cref="AltWheel"/> when the wheel
-/// scrolls while Alt is held, and eats the event (returns non-zero) so it
+/// scrolls while Win+Alt are held, and eats the event (returns non-zero) so it
 /// never reaches the focused app.
 /// </summary>
 internal sealed class MouseHook : IDisposable
@@ -12,6 +12,8 @@ internal sealed class MouseHook : IDisposable
     private const int WH_MOUSE_LL = 14;
     private const int WM_MOUSEWHEEL = 0x020A;
     private const int VK_MENU = 0x12; // Alt
+    private const int VK_LWIN = 0x5B;
+    private const int VK_RWIN = 0x5C;
 
     private delegate nint LowLevelMouseProc(int nCode, nint wParam, nint lParam);
 
@@ -78,7 +80,9 @@ internal sealed class MouseHook : IDisposable
         if (nCode >= 0 && Enabled && wParam == WM_MOUSEWHEEL)
         {
             bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-            if (altDown)
+            bool winDown = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0
+                        || (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+            if (altDown && winDown)
             {
                 var data = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
                 int delta = (short)(data.mouseData >> 16);
